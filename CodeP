@@ -1,0 +1,269 @@
+import requests
+import re
+import json
+from bs4 import BeautifulSoup
+from urllib.parse import urljoin, urlparse
+from concurrent.futures import ThreadPoolExecutor
+import urllib3
+
+# Desactivar warnings SSL
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
+class SimpleDataExtractor:
+    def __init__(self):
+        self.session = requests.Session()
+        self.session.headers.update({
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
+        })
+    
+    def extract_all_data(self, url):
+        """Extraer TODOS los datos de una URL"""
+        print(f"[🎯] Extrayendo datos de: {url}")
+        print("[🔥] Esto puede tomar unos segundos...\n")
+        
+        results = {
+            'url': url,
+            'emails': [],
+            'phones': [],
+            'users': [],
+            'social_media': [],
+            'documents': [],
+            'internal_links': [],
+            'external_links': []
+        }
+        
+        try:
+            response = self.session.get(url, timeout=10, verify=False)
+            
+            if response.status_code == 200:
+                # Extraer datos básicos
+                results.update(self.extract_basic_data(response.text, url))
+                
+                # Extraer metadatos
+                results.update(self.extract_metadata(response.text))
+                
+                # Buscar en enlaces internos
+                results.update(self.crawl_internal_links(response.text, url))
+                
+            return results
+            
+        except Exception as e:
+            print(f"[-] Error: {e}")
+            return results
+    
+    def extract_basic_data(self, html, base_url):
+        """Extraer datos básicos de la página"""
+        data = {
+            'emails': [],
+            'phones': [],
+            'users': [],
+            'social_media': [],
+            'documents': []
+        }
+        
+        # Extraer emails
+        email_pattern = r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b'
+        emails = re.findall(email_pattern, html)
+        data['emails'] = list(set(emails))
+        
+        # Extraer teléfonos (Perú)
+        phone_patterns = [
+            r'\b\d{3}[-.\s]?\d{3}[-.\s]?\d{3}\b',
+            r'\b\d{2}[-.\s]?\d{3}[-.\s]?\d{4}\b',
+            r'\b\(\d{2}\)\s?\d{3}[-.\s]?\d{4}\b',
+            r'\b\d{9}\b',
+            r'\b\+51\s?\d{9}\b',
+        ]
+        
+        phones = []
+        for pattern in phone_patterns:
+            phones.extend(re.findall(pattern, html))
+        data['phones'] = list(set(phones))
+        
+        # Extraer usuarios
+        user_patterns = [
+            r'usuario[:\s]*([^\s<]+)',
+            r'username[:\s]*([^\s<]+)',
+            r'user[:\s]*([^\s<]+)',
+            r'@([A-Za-z0-9_]+)',
+        ]
+        
+        users = []
+        for pattern in user_patterns:
+            users.extend(re.findall(pattern, html, re.IGNORECASE))
+        data['users'] = list(set(users))
+        
+        # Extraer redes sociales
+        soup = BeautifulSoup(html, 'html.parser')
+        social_links = soup.find_all('a', href=True)
+        
+        social_platforms = {
+            'facebook': 'facebook.com',
+            'twitter': 'twitter.com', 
+            'instagram': 'instagram.com',
+            'linkedin': 'linkedin.com',
+            'youtube': 'youtube.com',
+            'tiktok': 'tiktok.com',
+            'whatsapp': 'whatsapp.com'
+        }
+        
+        for link in social_links:
+            href = link['href'].lower()
+            for platform, domain in social_platforms.items():
+                if domain in href:
+                    data['social_media'].append(f"{platform}: {link['href']}")
+        
+        # Extraer documentos
+        doc_extensions = ['.pdf', '.doc', '.docx', '.xls', '.xlsx']
+        for link in social_links:
+            href = link['href']
+            if any(href.lower().endswith(ext) for ext in doc_extensions):
+                full_url = urljoin(base_url, href)
+                data['documents'].append(full_url)
+        
+        return data
+    
+    def extract_metadata(self, html):
+        """Extraer metadatos del HTML"""
+        soup = BeautifulSoup(html, 'html.parser')
+        
+        metadata = {
+            'title': '',
+            'description': '',
+            'keywords': '',
+            'forms': 0,
+            'images': 0
+        }
+        
+        # Título
+        title_tag = soup.find('title')
+        if title_tag:
+            metadata['title'] = title_tag.text.strip()
+        
+        # Meta description
+        meta_desc = soup.find('meta', attrs={'name': 'description'})
+        if meta_desc:
+            metadata['description'] = meta_desc.get('content', '')
+        
+        # Meta keywords
+        meta_keys = soup.find('meta', attrs={'name': 'keywords'})
+        if meta_keys:
+            metadata['keywords'] = meta_keys.get('content', '')
+        
+        # Contar formularios e imágenes
+        metadata['forms'] = len(soup.find_all('form'))
+        metadata['images'] = len(soup.find_all('img'))
+        
+        return {'metadata': metadata}
+    
+    def crawl_internal_links(self, html, base_url):
+        """Crawl rápido de enlaces internos"""
+        soup = BeautifulSoup(html, 'html.parser')
+        links = soup.find_all('a', href=True)
+        
+        internal_links = set()
+        external_links = set()
+        
+        base_domain = urlparse(base_url).netloc
+        
+        for link in links:
+            href = link['href']
+            full_url = urljoin(base_url, href)
+            
+            if base_domain in urlparse(full_url).netloc:
+                internal_links.add(full_url)
+            else:
+                external_links.add(full_url)
+        
+        return {
+            'internal_links': list(internal_links)[:20],  # Limitar a 20
+            'external_links': list(external_links)[:10]   # Limitar a 10
+        }
+    
+    def display_results(self, results):
+        """Mostrar resultados de forma organizada"""
+        print("\n" + "="*60)
+        print("📊 DATOS EXTRAÍDOS EXITOSAMENTE")
+        print("="*60)
+        
+        # Emails
+        if results['emails']:
+            print(f"\n📧 EMAILS ({len(results['emails'])}):")
+            for email in results['emails']:
+                print(f"   • {email}")
+        
+        # Teléfonos
+        if results['phones']:
+            print(f"\n📞 TELÉFONOS ({len(results['phones'])}):")
+            for phone in results['phones']:
+                print(f"   • {phone}")
+        
+        # Usuarios
+        if results['users']:
+            print(f"\n👤 USUARIOS ({len(results['users'])}):")
+            for user in results['users']:
+                print(f"   • {user}")
+        
+        # Redes sociales
+        if results['social_media']:
+            print(f"\n🔗 REDES SOCIALES ({len(results['social_media'])}):")
+            for social in results['social_media']:
+                print(f"   • {social}")
+        
+        # Documentos
+        if results['documents']:
+            print(f"\n📄 DOCUMENTOS ({len(results['documents'])}):")
+            for doc in results['documents']:
+                print(f"   • {doc}")
+        
+        # Metadatos
+        if 'metadata' in results:
+            meta = results['metadata']
+            print(f"\n🔍 METADATOS:")
+            print(f"   • Título: {meta['title']}")
+            print(f"   • Descripción: {meta['description'][:100]}...")
+            print(f"   • Formularios: {meta['forms']}")
+            print(f"   • Imágenes: {meta['images']}")
+        
+        # Enlaces internos
+        if results['internal_links']:
+            print(f"\n🔗 ENLACES INTERNOS ({len(results['internal_links'])}):")
+            for link in results['internal_links'][:5]:  # Mostrar solo 5
+                print(f"   • {link}")
+        
+        # Resumen
+        print(f"\n📈 RESUMEN:")
+        print(f"   • Total emails: {len(results['emails'])}")
+        print(f"   • Total teléfonos: {len(results['phones'])}")
+        print(f"   • Total usuarios: {len(results['users'])}")
+        print(f"   • Total documentos: {len(results['documents'])}")
+
+# INTERFAZ SIMPLE PARA REPLIT
+def main():
+    print("🚀 EXTRACTOR DE DATOS WEB - REPLIT")
+    print("="*40)
+    
+    while True:
+        url = input("\n🌐 Ingresa la URL (o 'quit' para salir): ").strip()
+        
+        if url.lower() == 'quit':
+            break
+        
+        if not url.startswith('http'):
+            url = 'https://' + url
+        
+        extractor = SimpleDataExtractor()
+        results = extractor.extract_all_data(url)
+        
+        extractor.display_results(results)
+        
+        # Preguntar si guardar resultados
+        save = input("\n💾 ¿Guardar resultados en archivo? (s/n): ").strip().lower()
+        if save == 's':
+            filename = f"datos_extraidos_{urlparse(url).netloc}.json"
+            with open(filename, 'w', encoding='utf-8') as f:
+                json.dump(results, f, indent=2, ensure_ascii=False)
+            print(f"✅ Datos guardados en: {filename}")
+
+if __name__ == "__main__":
+    main()
